@@ -1,0 +1,105 @@
+#!/bin/bash
+set -eu
+
+prog_name="$0"
+
+usage()
+{
+    cat <<EOF
+Usage: $prog_name [OPTIONS] [--] [COMMAND [args...]]
+
+Executes COMMAND under a new mount namespace with additional bind mounts, 
+as directed by any number of --path options.  
+
+If COMMAND is not specified and the terminal is interactive, 
+the shell (/bin/sh) is run.  COMMAND is required if the terminal is
+not interactive. 
+
+This script is implemented using the "unshare" utility from util-linux.
+It can replace "bwrap" for the simplest use cases.  Unlike "bwrap",
+the existing filesystem remains visible by default.
+
+Options:
+ 
+  -p, --path SRC:DEST     Map path from SRC into path at DEST
+
+EOF
+}
+
+quit()
+{
+    echo >&2 "$prog_name: $2"
+    exit $1
+}
+
+short_options="p:"
+long_options="help,path:,inner,map-user:,map-group:"
+parsed=$(getopt -o "$short_options" --long "$long_options" -n "$0" -- "$@")
+if [ $? -ne 0 ]; then
+    usage
+    exit 1
+fi
+
+eval set -- "$parsed"
+
+paths=()
+is_inner=0
+map_user=
+map_group=
+
+# Parse options until reaching the '--' separator
+while true; do
+    case "$1" in
+        -p|--path)   paths+="$2"; shift 2;;
+        --inner)     is_inner=1; shift;;
+        --map-user)  map_user="$2"; shift 2;;
+        --map-group) map_group="$2"; shift 2;;
+        --help)      usage; exit 0;;
+        --)          shift; break;;
+        *)           quit 1 "internal argument parsing error";;
+    esac
+done
+
+if [ $is_inner -ne 0 ] ; then
+    for item in "${paths[@]}"; do
+        dest="${item#*:}"
+        src="${item%%:*}"
+        mount --bind "$src" "$dest"
+    done
+    map_user="${map_user:-0}"
+    map_group="${map_group:-0}"
+    if [ "$map_user" != 0 ] || [ "$map_group" != 0 ] ; then
+        exec unshare --user --map-user="$map_user" --map-group="$map_group" -- "$@"
+    else
+        exec "$@"
+    fi
+else
+    [ -n "${1:-}" ] || [ -t 0 ] || quit 1 "command to execute must be specified"
+
+    count_errors=0
+    error_log() {
+        echo >&2 "$prog_name: $1"
+        ((count_errors++))
+    }
+
+    # Validate paths while re-constructing --path arguments
+    path_args=()
+    for item in "${paths[@]}"; do
+        dest="${item#*:}"
+        src="${item%%:*}"
+        [ -e "$src" ] || error_log "source path '$src' does not exist"
+        [ -n "$dest" ] || error_log "destination path '$dest' is invalid"
+        path_args+=(--path "$src:$dest")
+    done
+
+    [ $count_errors -eq 0 ] || exit 2
+
+    # Go to second-stage set-up
+    exec unshare --mount --map-root-user -- \
+        "$prog_name" --inner \
+        --map-user="${map_user:-$(id -ru)}" \
+        --map-group="${map_group:-$(id -rg)}" \
+        "${path_args[@]}" \
+        -- "$@"
+fi
+
