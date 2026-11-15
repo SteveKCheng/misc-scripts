@@ -115,7 +115,5 @@ run()
     [ $dry_run -ne 0 ] || "$@"
 } 
 
-export DESTDIR="$staging_dir"
-printf "%q " DESTDIR="$staging_dir"
-run meson install -C "$build_dir"
+run meson install -C "$build_dir" --destdir="$staging_dir"
 run fpm -s dir -t rpm -n "$pkg_name" -v "$pkg_version" -C "$staging_dir" .
